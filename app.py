@@ -5,44 +5,44 @@ import os
 import threading
 from pathlib import Path
 
-import torch
-import torch.nn.functional as F
+import numpy as np
+import onnxruntime as ort
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, Response
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from model import RMBG
-
 ROOT = Path(__file__).resolve().parent
-WEIGHTS = Path(os.getenv("RMBG_WEIGHTS", ROOT / "rmbg14_model_weights.pth"))
+MODEL_PATH = Path(os.getenv("RMBG_ONNX", ROOT / "rmbg14_model_weights.onnx"))
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_PIXELS = 40_000_000
 INPUT_SIZE = 1024
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-torch.set_num_threads(max(1, int(os.getenv("RMBG_CPU_THREADS", min(8, os.cpu_count() or 1)))))
+ORT_THREADS = max(1, int(os.getenv("RMBG_ORT_THREADS", min(4, os.cpu_count() or 1))))
 
 app = FastAPI(title="Clearcut", docs_url=None, redoc_url=None)
-model: RMBG | None = None
+session: ort.InferenceSession | None = None
+input_name: str | None = None
+output_name: str | None = None
 model_lock = threading.Lock()
 
 
 @app.on_event("startup")
 def load_model() -> None:
-    global model
-    if not WEIGHTS.is_file():
-        raise RuntimeError(f"Model weights not found: {WEIGHTS}")
-    network = RMBG()
-    state = torch.load(WEIGHTS, map_location="cpu", weights_only=True)
-    network.load_state_dict(state, strict=True)
-    network.eval().to(DEVICE)
-    if DEVICE.type == "cuda":
-        network = network.to(memory_format=torch.channels_last)
-    model = network
+    global session, input_name, output_name
+    if not MODEL_PATH.is_file():
+        raise RuntimeError(f"ONNX model not found: {MODEL_PATH}")
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = ORT_THREADS
+    options.inter_op_num_threads = 1
+    options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    session = ort.InferenceSession(str(MODEL_PATH), sess_options=options, providers=["CPUExecutionProvider"])
+    input_name = session.get_inputs()[0].name
+    output_name = session.get_outputs()[0].name
 
 
 @app.get("/api/health")
 def health() -> dict[str, str]:
-    return {"status": "ready" if model is not None else "loading", "device": DEVICE.type}
+    return {"status": "ready" if session is not None else "loading", "provider": "CPUExecutionProvider"}
 
 
 @app.post("/api/remove-bg")
@@ -62,22 +62,22 @@ async def remove_background(image: UploadFile = File(...)) -> Response:
     except (UnidentifiedImageError, OSError, ValueError):
         raise HTTPException(415, "That image could not be opened. Try a JPEG, PNG, or WebP.")
 
-    pixels = torch.frombuffer(bytearray(source.tobytes()), dtype=torch.uint8)
-    tensor = pixels.reshape(source.height, source.width, 3).permute(2, 0, 1).unsqueeze(0).float()
-    tensor = F.interpolate(tensor, size=(INPUT_SIZE, INPUT_SIZE), mode="bilinear", align_corners=False)
-    tensor = ((tensor / 255.0 - 0.5) / 1.0).to(DEVICE)
+    resized = source.resize((INPUT_SIZE, INPUT_SIZE), Image.Resampling.BILINEAR)
+    pixels = np.asarray(resized, dtype=np.float32)
+    tensor = ((pixels / 255.0 - 0.5).transpose(2, 0, 1)[None, ...]).copy()
     try:
-        with model_lock, torch.inference_mode():
-            assert model is not None
-            if DEVICE.type == "cuda":
-                tensor = tensor.to(memory_format=torch.channels_last)
-                with torch.autocast(device_type="cuda", dtype=torch.float16):
-                    prediction = model(tensor)[0]
+        with model_lock:
+            assert session is not None and input_name is not None and output_name is not None
+            prediction = session.run([output_name], {input_name: tensor})[0][0, 0]
+            mask_image = Image.fromarray(prediction.astype(np.float32), mode="F")
+            mask_image = mask_image.resize((source.width, source.height), Image.Resampling.BILINEAR)
+            mask = np.asarray(mask_image, dtype=np.float32)
+            lo, hi = float(mask.min()), float(mask.max())
+            if hi - lo > 1e-6:
+                mask = (mask - lo) / (hi - lo)
             else:
-                prediction = model(tensor)[0]
-            mask = F.interpolate(prediction.float(), size=(source.height, source.width), mode="bilinear", align_corners=False)[0, 0]
-            lo, hi = mask.amin(), mask.amax()
-            mask = ((mask - lo) / (hi - lo).clamp_min(1e-6) * 255).round().clamp(0, 255).byte().cpu().numpy()
+                mask = np.zeros_like(mask)
+            mask = np.rint(mask * 255).clip(0, 255).astype(np.uint8)
     except Exception as exc:
         raise HTTPException(500, "The image could not be processed. Please try another image.") from exc
 
