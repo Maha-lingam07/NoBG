@@ -26,7 +26,7 @@ Upload a photo, preview the cutout over a transparent or custom solid-color back
 - **Privacy by Design** — All image decoding, inference, and format conversion happen strictly in memory with `Cache-Control: no-store`. Nothing is stored on the server.
 - **Custom Background Studio** — Switch instantaneously between **Transparent**, preset passport tones (**White** `#FFFFFF`, **Light Blue** `#A8D2F4`, **Gray** `#C2C3CB`), a native color picker, or any `#RRGGBB` hex code.
 - **Multi-Format Export** — Download as lossless **PNG**, **JPEG**, compact **WebP**, or still **GIF** (server-side 256-color median-cut quantization with binary transparency support via `/api/export-gif`).
-- **Lightweight Runtime** — Uses **ONNX Runtime** with configurable CPU threading; the web app does not load PyTorch or the `.pth` checkpoint.
+- **Lightweight Runtime** — Uses **ONNX Runtime** with configurable CPU threading.
 - **Zero-Dependency Frontend** — Clean, responsive single-page UI (`index.html`) with drag-and-drop upload, EXIF auto-orientation, keyboard accessibility, and live status feedback.
 
 ---
@@ -36,7 +36,7 @@ Upload a photo, preview the cutout over a transparent or custom solid-color back
 | Layer | Technology |
 | :--- | :--- |
 | **Backend** | FastAPI, Uvicorn, Python Multipart |
-| **ML / Inference** | ONNX Runtime (RMBG / IS-Net); PyTorch for optional export only |
+| **ML / Inference** | ONNX Runtime (RMBG / IS-Net) |
 | **Image Processing** | Pillow (PIL), HTML5 Canvas |
 | **Frontend** | Vanilla HTML5, CSS3, JavaScript |
 
@@ -47,13 +47,9 @@ Upload a photo, preview the cutout over a transparent or custom solid-color back
 ```text
 NoBG/
 ├── app.py                     # FastAPI server, inference pipeline, and GIF export API
-├── model.py                   # IS-Net (RMBG 1.4) PyTorch architecture definition
-├── export_onnx.py             # Exports the PyTorch checkpoint to ONNX
 ├── index.html                 # Single-page studio UI (upload, color picker, preview, export)
 ├── requirements.txt           # Lightweight web app and ONNX Runtime dependencies
-├── requirements-onnx.txt      # Optional PyTorch and ONNX export dependencies
 ├── rmbg14_model_weights.onnx  # Runtime model (~168 MB, tracked via Git LFS)
-├── rmbg14_model_weights.pth   # Optional source checkpoint for re-export (~176.6 MB)
 └── README.md
 ```
 
@@ -100,18 +96,7 @@ pip install -r requirements.txt
 python -m uvicorn app:app --host 127.0.0.1 --port 8000
 ```
 
-Open **<http://127.0.0.1:8000>** in your browser. On startup, the server loads `rmbg14_model_weights.onnx` into ONNX Runtime and exposes `/api/health`. The `.pth` checkpoint is not needed to run the app.
-
-### Export the Model to ONNX
-
-To create a checked ONNX model from the local checkpoint:
-
-```powershell
-python -m pip install -r requirements-onnx.txt
-python export_onnx.py
-```
-
-This writes `rmbg14_model_weights.onnx`. The graph accepts normalized float32 images shaped `[batch, 3, 1024, 1024]` and returns a foreground probability mask shaped `[batch, 1, 1024, 1024]`. The script checks the exported graph with ONNX's model checker.
+Open **<http://127.0.0.1:8000>** in your browser. On startup, the server loads `rmbg14_model_weights.onnx` into ONNX Runtime and exposes `/api/health`.
 
 ---
 
