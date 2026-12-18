@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: nobg
+    runtime: python
+    plan: free
+    buildCommand: |
+      python -m pip install --upgrade pip
+      python -m pip install -r requirements.txt
+      if [ ! -f rmbg14_model_weights.onnx ] || [ "$(wc -c < rmbg14_model_weights.onnx)" -lt 1000000 ]; then
+        curl -fL https://media.githubusercontent.com/media/Maha-lingam07/NoBG/main/rmbg14_model_weights.onnx -o rmbg14_model_weights.onnx
+      fi
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.11"
+      - key: RMBG_ORT_THREADS
+        value: "1"
